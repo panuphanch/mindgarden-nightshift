@@ -65,3 +65,27 @@ def setup_logger(logs_dir: Path, *, run_date: str | None = None) -> logging.Logg
 
 def log_event(logger: logging.Logger, event: str, **payload: Any) -> None:
     logger.info(event, extra={"payload": payload})
+
+
+_RAW_RESULT_MAX = 8000
+
+
+def write_failure(failures_dir: Path, **fields: Any) -> None:
+    """Append one rich JSONL row to <failures_dir>/YYYY-MM-DD.jsonl.
+
+    Fields are merged into ``{ts, ...fields}``. ``raw_result`` is truncated
+    to ``_RAW_RESULT_MAX`` chars to keep the file reviewable. Never raises —
+    a failed failure-log must not crash the pipeline.
+    """
+    try:
+        failures_dir.mkdir(parents=True, exist_ok=True)
+        raw = fields.get("raw_result")
+        if isinstance(raw, str) and len(raw) > _RAW_RESULT_MAX:
+            fields["raw_result"] = raw[:_RAW_RESULT_MAX]
+            fields["raw_result_truncated"] = True
+        row = {"ts": datetime.now(timezone.utc).isoformat(), **fields}
+        path = failures_dir / f"{datetime.now().strftime('%Y-%m-%d')}.jsonl"
+        with path.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+    except Exception:  # noqa: BLE001
+        pass

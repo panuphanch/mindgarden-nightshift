@@ -23,11 +23,42 @@ class SideProjectsLeak(NightshiftError):
 
 
 class SchemaValidationError(NightshiftError):
-    """LLM returned JSON that didn't match the expected schema."""
+    """LLM returned JSON that didn't match the expected schema.
+
+    Optional attributes carry enough context for the failure log to
+    reproduce the issue offline without a full rerun.
+    """
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        raw_result: str = "",
+        stop_reason: str = "",
+        prompt_len: int = 0,
+        model: str = "",
+    ) -> None:
+        super().__init__(message)
+        self.raw_result = raw_result
+        self.stop_reason = stop_reason
+        self.prompt_len = prompt_len
+        self.model = model
+
+
+class ClaudeCliError(NightshiftError):
+    """The ``claude -p`` subprocess failed, timed out, or reported an error."""
+
+    def __init__(self, returncode: int, stderr: str, *, is_transient: bool) -> None:
+        super().__init__(f"claude CLI exit={returncode}: {stderr[:400]}")
+        self.returncode = returncode
+        self.stderr = stderr
+        self.is_transient = is_transient
 
 
 def _is_retryable(exc: BaseException) -> bool:
-    """True for transient API errors worth retrying (Anthropic SDK + httpx)."""
+    """True for transient errors worth retrying (claude CLI + httpx)."""
+    if isinstance(exc, ClaudeCliError):
+        return exc.is_transient
     name = type(exc).__name__
     if name in {"APIConnectionError", "APITimeoutError", "ConnectError", "ReadTimeout"}:
         return True

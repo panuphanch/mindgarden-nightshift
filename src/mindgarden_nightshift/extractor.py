@@ -36,6 +36,11 @@ Each output object must have these fields:
 - source_section: one of "Top Priority" | "Other Tasks" | "Low Priority"
 - priority: 1 (highest) .. 6
 - hash: copy through from input
+
+JSON ESCAPING: every inner double quote inside any string value MUST be
+escaped as \\". Unescaped inner quotes break the parser and the whole
+run is wasted. Prefer typographic quotes (\u201c \u201d) when quoting
+phrases, and never include raw newlines in string values.
 """
 
 
