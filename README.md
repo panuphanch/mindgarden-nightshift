@@ -20,9 +20,9 @@ Digest** section — all while asleep.
 
 ```
 Task Scheduler (Sun–Thu 02:00)
-  └─ scripts\run_nightly.ps1                    (loads secrets from Credential Manager)
+  └─ scripts\run_nightly.ps1                    (loads BRAVE_API_KEY from Credential Manager)
       └─ uv run python -m mindgarden_nightshift
-          1. preflight   — vault present, API keys set, state loaded
+          1. preflight   — vault present, `claude` CLI reachable, BRAVE_API_KEY set
           2. extract     — Sonnet reads last 3–5 daily notes → JSON of items worth research
           3. per item    — Python (Brave + vault grep) → Haiku (evidence) → Sonnet (note)
                            └─ write source note + atomic notes, mark hash completed
@@ -60,24 +60,30 @@ uv sync --extra dev
 
 This installs Python 3.12 and all dependencies into `.venv`.
 
-### 3. Secrets (Credential Manager)
+### 3. Claude CLI auth
+
+`mindgarden-nightshift` shells out to `claude -p` directly — no Anthropic API
+key involved. Install Claude Code (https://claude.ai/download) and run:
 
 ```powershell
-# Needed so run_nightly.ps1 can read them without .env files on disk.
+claude login
+```
+
+…under the **same Windows user** the scheduled task will run as. OAuth tokens
+are stored per-profile; Task Scheduler won't pick up a login from a different
+account. On a Max subscription your subscription foots the bill.
+
+### 4. Brave secret (Credential Manager)
+
+```powershell
 Install-Module CredentialManager -Scope CurrentUser
-New-StoredCredential -Target 'mindgarden-nightshift:anthropic' -UserName 'nightshift' `
-    -Password '<your-anthropic-api-key>' -Persist LocalMachine | Out-Null
 New-StoredCredential -Target 'mindgarden-nightshift:brave' -UserName 'nightshift' `
     -Password '<your-brave-api-key>' -Persist LocalMachine | Out-Null
 ```
 
-> **Note on billing.** `claude-agent-sdk` routes LLM calls through the Claude
-> CLI, which uses whichever auth you've configured (subscription or API).
-> The `ANTHROPIC_API_KEY` above is consumed only if the CLI falls back to API
-> auth — on a Max subscription with `claude login`, your subscription foots
-> the bill. `BRAVE_API_KEY` is always direct-HTTP; free tier works fine.
+`BRAVE_API_KEY` is always direct-HTTP; free tier works fine.
 
-### 4. Dry-run once
+### 5. Dry-run once
 
 ```powershell
 .\scripts\dry_run.ps1 -Limit 2
@@ -88,7 +94,7 @@ Look at the opened Explorer window — you should see a synthetic vault with
 `Atlas/Sources/Notes/<Collection>/`, and maybe a couple of atomic notes
 under `Atlas/Dots/`.
 
-### 5. Register the Task Scheduler job
+### 6. Register the Task Scheduler job
 
 ```powershell
 .\scripts\install_task.ps1
@@ -110,7 +116,7 @@ schtasks /run /tn mindgarden-nightshift   # trigger once manually
 ```bash
 cd ~/Projects/mindgarden-nightshift
 uv sync --extra dev
-cp .env.example .env && $EDITOR .env     # fill ANTHROPIC_API_KEY + BRAVE_API_KEY
+cp .env.example .env && $EDITOR .env     # fill BRAVE_API_KEY
 uv run pytest                             # 40 tests should pass
 uv run python -m mindgarden_nightshift --dry-run --limit 1
 ```
@@ -180,6 +186,27 @@ If you routinely see Haiku downgrades in week-one logs, either shrink
 | Every synth call downgrades immediately  | Turn budget probably too tight for item count — lower `NIGHTSHIFT_MAX_ITEMS` |
 | "Credential 'mindgarden-nightshift:...' not found" | Rerun the `New-StoredCredential` step from install                |
 | Task runs but no notes appear            | Check the run-log path printed in Task Scheduler's history; exit code + stderr |
+| Items repeatedly failing                 | Inspect `<state_dir>/failures/YYYY-MM-DD.jsonl` — one rich row per failure with `raw_result`, `stop_reason`, `phase`, `model` |
+
+### Failure log
+
+Every `item.failed` writes a row to `<state_dir>/failures/YYYY-MM-DD.jsonl`
+alongside the operational log. Fields: `ts`, `title`, `hash`, `phase`
+(`retriever` | `synthesizer` | `writer`), `error_type`, `error_msg`, plus
+— when the failure came from Claude's JSON output — `raw_result` (first
+8000 chars), `stop_reason`, `prompt_len`, `model`. Review this file
+periodically; new recurring patterns should be added as scenarios in
+`tests/fake_claude.py` and the pipeline hardened accordingly.
+
+### Future work: split-body synthesis
+
+The current fix for `max_tokens` truncation is a tighter prompt (400–700
+words) plus a truncation-aware repair pass that asks for a shorter
+rewrite. If truncation keeps showing up in the failure log after a few
+real runs, the next step is to split synthesis into two calls — one for
+What / Why / Key Findings / How, one for Landscape / Connected / Sources
+— and concatenate. This doubles the turn budget per item but removes the
+single-call output ceiling entirely. Do not implement pre-emptively.
 
 ---
 
@@ -201,13 +228,20 @@ If you routinely see Haiku downgrades in week-one logs, either shrink
 ## Development
 
 ```bash
-uv run pytest             # 40 tests, no network, < 1s
-uv run pytest -k reader   # focused run
+uv run pytest                                 # full suite, no network, ~15s
+uv run pytest tests/test_failure_matrix.py -v # LLM failure scenarios
+uv run pytest -k reader                       # focused run
 ```
 
 Golden-file fixtures for the parser live in `tests/fixtures/daily_2026-04-*.md`
 — real daily notes copied from the vault. Update them only when the daily-note
 template itself changes.
+
+`tests/fake_claude.py` is a headless simulator of the `claude -p` CLI used
+by `tests/test_failure_matrix.py` to exercise every known LLM failure
+class (unescaped quotes, max_tokens truncation, refusals, raw newlines,
+trailing commas, empty results, is_error payloads, rate limits). Add new
+scenarios here whenever the production failure log surfaces a new class.
 
 ---
 
@@ -225,12 +259,12 @@ src/mindgarden_nightshift/
   extractor.py      # Sonnet: daily notes → structured research items
   retriever.py      # Python: Brave + vault grep → Haiku summary
   synthesizer.py    # Sonnet/Haiku: item + evidence → note JSON
-  sdk.py            # thin claude-agent-sdk wrapper + JSON extraction
+  sdk.py            # thin `claude -p` subprocess wrapper + JSON extraction
   budget.py         # token/turn tracker + downgrade logic
   logging_setup.py  # JSONL structured logger
   errors.py         # exception hierarchy + retry decorator
 
 scripts/   run_nightly.ps1, install_task.ps1, uninstall_task.ps1, dry_run.ps1
 deploy/    mindgarden-nightshift.task.xml
-tests/     40 passing tests + real daily-note fixtures
+tests/     44 passing tests + real daily-note fixtures
 ```

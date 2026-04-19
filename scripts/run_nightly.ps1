@@ -3,17 +3,21 @@
     Task Scheduler entrypoint for mindgarden-nightshift.
 
 .DESCRIPTION
-    Loads ANTHROPIC_API_KEY and BRAVE_API_KEY from the Windows Credential
-    Manager (target names below), then invokes `uv run` against the repo.
-    Captures stdout/stderr to a per-run log; surfaces the Python exit code.
+    Loads BRAVE_API_KEY from the Windows Credential Manager, then invokes
+    `uv run` against the repo. Captures stdout/stderr to a per-run log;
+    surfaces the Python exit code.
 
     Credential Manager entries expected:
-        Target: mindgarden-nightshift:anthropic  (password = your API key)
         Target: mindgarden-nightshift:brave      (password = your API key)
 
-    Create them once (interactively):
-        cmdkey /generic:mindgarden-nightshift:anthropic /user:nightshift /pass:<key>
-        cmdkey /generic:mindgarden-nightshift:brave     /user:nightshift /pass:<key>
+    Create once (interactively):
+        cmdkey /generic:mindgarden-nightshift:brave /user:nightshift /pass:<key>
+
+    Anthropic auth: nightshift now invokes `claude -p` directly, so there is
+    no ANTHROPIC_API_KEY to stash. The Task Scheduler principal MUST have
+    completed `claude login` under their OWN Windows user profile — Claude
+    Code stores OAuth tokens per-user and Task Scheduler will not pick up a
+    login from a different account.
 
 .PARAMETER DryRun
     Pass -DryRun to invoke `python -m mindgarden_nightshift --dry-run`.
@@ -54,8 +58,7 @@ function Get-StoredSecret {
 }
 
 try {
-    $env:ANTHROPIC_API_KEY = Get-StoredSecret -Target 'mindgarden-nightshift:anthropic'
-    $env:BRAVE_API_KEY     = Get-StoredSecret -Target 'mindgarden-nightshift:brave'
+    $env:BRAVE_API_KEY = Get-StoredSecret -Target 'mindgarden-nightshift:brave'
 } catch {
     Write-Error $_
     exit 2

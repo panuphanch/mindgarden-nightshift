@@ -41,7 +41,6 @@ def _default_state_dir() -> Path:
 class Config:
     vault: Path
     state_dir: Path
-    anthropic_api_key: str
     brave_api_key: str
     max_tokens: int
     max_turns: int
@@ -57,6 +56,10 @@ class Config:
         return self.state_dir / "logs"
 
     @property
+    def failures_dir(self) -> Path:
+        return self.state_dir / "failures"
+
+    @property
     def dryrun_dir(self) -> Path:
         return self.state_dir / "dryrun"
 
@@ -70,22 +73,12 @@ class Config:
         state_dir = Path(
             os.environ.get("NIGHTSHIFT_STATE_DIR", _default_state_dir())
         ).expanduser()
-        anthropic = os.environ.get("ANTHROPIC_API_KEY", "")
         brave = os.environ.get("BRAVE_API_KEY", "")
-        if require_secrets:
-            missing = [
-                k
-                for k, v in (("ANTHROPIC_API_KEY", anthropic), ("BRAVE_API_KEY", brave))
-                if not v
-            ]
-            if missing:
-                raise RuntimeError(
-                    f"Missing required env vars: {', '.join(missing)}"
-                )
+        if require_secrets and not brave:
+            raise RuntimeError("Missing required env var: BRAVE_API_KEY")
         return cls(
             vault=vault,
             state_dir=state_dir,
-            anthropic_api_key=anthropic,
             brave_api_key=brave,
             max_tokens=int(os.environ.get("NIGHTSHIFT_MAX_TOKENS", "600000")),
             max_turns=int(os.environ.get("NIGHTSHIFT_MAX_TURNS", "40")),

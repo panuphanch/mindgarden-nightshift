@@ -15,14 +15,15 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import httpx
+from dotenv import load_dotenv
 
 from .budget import BudgetTracker
 from .config import Config
 from .daily_reader import parse_daily_note
 from .daily_writer import DeferredEntry, DigestEntry, DigestSummary, write_tomorrow_note
-from .errors import BudgetExhausted, NightshiftError, PreflightError
+from .errors import BudgetExhausted, NightshiftError, PreflightError, SchemaValidationError
 from .extractor import extract_items
-from .logging_setup import log_event, setup_logger
+from .logging_setup import log_event, setup_logger, write_failure
 from .note_writer import write_note
 from .retriever import retrieve
 from .state import State, load_state, save_state
@@ -49,18 +50,49 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     return p.parse_args(argv)
 
 
+async def _preflight_claude_cli() -> str:
+    """Ensure the ``claude`` CLI is reachable. Returns its version string."""
+    from .sdk import CLAUDE_BIN
+
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            CLAUDE_BIN,
+            "--version",
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+    except FileNotFoundError as e:
+        raise PreflightError(
+            f"Claude CLI not found at {CLAUDE_BIN!r}. "
+            "Install Claude Code and run `claude login`."
+        ) from e
+    stdout, stderr = await proc.communicate()
+    if proc.returncode != 0:
+        raise PreflightError(
+            f"Claude CLI preflight failed (exit {proc.returncode}): "
+            f"{stderr.decode('utf-8', 'replace')[:200]}"
+        )
+    return stdout.decode("utf-8", "replace").strip()
+
+
 def _preflight(cfg: Config, logger: logging.Logger) -> None:
     if not cfg.vault.exists():
         raise PreflightError(f"Vault not found: {cfg.vault}")
     if not (cfg.vault / "Calendar" / "Days").exists():
         raise PreflightError(f"Vault missing Calendar/Days: {cfg.vault}")
-    if not cfg.anthropic_api_key:
-        raise PreflightError("ANTHROPIC_API_KEY is required.")
     if not cfg.brave_api_key:
         raise PreflightError("BRAVE_API_KEY is required.")
+    claude_version = asyncio.run(_preflight_claude_cli())
     cfg.state_dir.mkdir(parents=True, exist_ok=True)
     cfg.logs_dir.mkdir(parents=True, exist_ok=True)
-    log_event(logger, "preflight.ok", vault=str(cfg.vault), state_dir=str(cfg.state_dir))
+    cfg.failures_dir.mkdir(parents=True, exist_ok=True)
+    log_event(
+        logger,
+        "preflight.ok",
+        vault=str(cfg.vault),
+        state_dir=str(cfg.state_dir),
+        claude_cli=claude_version,
+    )
 
 
 def _resolve_targets(cfg: Config, args: argparse.Namespace, state: State, logger: logging.Logger):
@@ -186,6 +218,7 @@ async def _run(cfg: Config, args: argparse.Namespace, logger: logging.Logger) ->
                 collection=item.suggested_collection,
                 **budget.snapshot(),
             )
+            phase = "retriever"
             try:
                 evidence, inputs = await retrieve(
                     item,
@@ -202,7 +235,9 @@ async def _run(cfg: Config, args: argparse.Namespace, logger: logging.Logger) ->
                     vault_hits=len(inputs.vault_hits),
                     findings=len(evidence.key_findings),
                 )
+                phase = "synthesizer"
                 note = await synthesize(item, evidence, budget=budget)
+                phase = "writer"
                 written = write_note(output_vault, note, created=tomorrow)
                 written_counts["source"] += 0 if written.source in written.skipped_existing else 1
                 written_counts["atomic"] += len(written.atomics)
@@ -229,7 +264,10 @@ async def _run(cfg: Config, args: argparse.Namespace, logger: logging.Logger) ->
                     title=item.title,
                     error=str(e),
                     error_type=type(e).__name__,
+                    phase=phase,
                 )
+                deferred.append(DeferredEntry(title=item.title, source_date=item.source_date))
+                _record_failure(cfg, item=item, phase=phase, exc=e)
 
     # Remaining un-run items beyond hard_limit: mark deferred for visibility
     for leftover in items[hard_limit:]:
@@ -296,6 +334,31 @@ async def _run(cfg: Config, args: argparse.Namespace, logger: logging.Logger) ->
     return EXIT_OK if outcome == "ok" else EXIT_PARTIAL
 
 
+def _record_failure(cfg: Config, *, item, phase: str, exc: BaseException) -> None:
+    """Append a rich failure row to ``<state_dir>/failures/YYYY-MM-DD.jsonl``.
+
+    Pulls optional context (raw_result, stop_reason, prompt_len, model) off
+    :class:`SchemaValidationError`. For other exception types we only have
+    type + message. Best-effort; never raises.
+    """
+    fields = {
+        "title": item.title,
+        "hash": item.hash,
+        "source_date": item.source_date,
+        "source_section": item.source_section,
+        "collection": item.suggested_collection,
+        "phase": phase,
+        "error_type": type(exc).__name__,
+        "error_msg": str(exc)[:2000],
+    }
+    if isinstance(exc, SchemaValidationError):
+        fields["raw_result"] = exc.raw_result
+        fields["stop_reason"] = exc.stop_reason
+        fields["prompt_len"] = exc.prompt_len
+        fields["model"] = exc.model
+    write_failure(cfg.failures_dir, **fields)
+
+
 def _notify_toast(cfg: Config, title: str, body: str, *, level: str) -> None:
     """Best-effort Windows toast via BurntToast. No-op elsewhere."""
     if sys.platform != "win32":
@@ -319,6 +382,7 @@ def _notify_toast(cfg: Config, title: str, body: str, *, level: str) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     args = _parse_args(argv)
+    load_dotenv()
     try:
         cfg = Config.load(require_secrets=True)
     except RuntimeError as e:

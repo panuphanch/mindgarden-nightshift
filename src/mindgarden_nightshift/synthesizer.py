@@ -66,7 +66,18 @@ HARD RULES:
 - atomic_notes: zero to three items, only when the evidence contains a distinct
   concept/statement/question/quote/person worth its own file. Omit if weak.
 - ## Connected Notes: list the provided vault_related as [[wikilinks]].
-- Keep body_md ~500-1200 words for synthesizer on Sonnet, ~300-600 on Haiku.
+- Keep body_md between 400 and 700 words. Do NOT exceed 700 words — longer
+  output has been observed to truncate mid-string and the entire note is
+  then discarded. Quality over length; prefer crisp over exhaustive.
+
+JSON ESCAPING (critical — previous runs have failed here):
+- Every inner double quote inside any JSON string value MUST be escaped as \\".
+  Unescaped inner quotes break the parser and the whole note is discarded.
+- Prefer typographic quotes (\u201c \u201d) when quoting phrases inside body_md
+  prose — they don't need escaping and read better in Obsidian.
+- Use backticks for inline code, identifiers, and filenames inside body_md,
+  never straight double quotes.
+- Newlines inside string values must be \\n, not raw line breaks.
 """
 
 
