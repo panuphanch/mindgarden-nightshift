@@ -30,7 +30,7 @@ param(
     [switch]$DryRun,
     [int]$Limit,
     [switch]$FaithfulCarryover,
-    [switch]$Verbose
+    [Alias('PyVerbose')][switch]$VerboseOutput
 )
 
 $ErrorActionPreference = 'Stop'
@@ -39,22 +39,29 @@ $ErrorActionPreference = 'Stop'
 $RepoRoot = Resolve-Path (Join-Path $PSScriptRoot '..')
 Set-Location $RepoRoot
 
-# --- Load secrets from Credential Manager -----------------------------------
+# --- Load secrets ------------------------------------------------------------
+# Preferred: Windows Credential Manager (DPAPI-encrypted, target `mindgarden-nightshift:brave`).
+# Fallback: BRAVE_API_KEY= line in <repo>\.env (gitignored). load_dotenv() inside
+# python will also pick this up on its own, so this fallback just keeps the
+# preflight message consistent.
 function Get-StoredSecret {
     param([Parameter(Mandatory)][string]$Target)
-    $cm = & cmdkey /list:$Target 2>$null
-    if ($LASTEXITCODE -ne 0 -or -not $cm) {
-        throw "Credential Manager entry '$Target' not found. See run_nightly.ps1 header for setup."
+    if (Get-Module -ListAvailable -Name CredentialManager) {
+        try {
+            Import-Module CredentialManager -ErrorAction Stop
+            $cred = Get-StoredCredential -Target $Target -ErrorAction Stop
+            if ($cred) { return $cred.GetNetworkCredential().Password }
+        } catch {
+            Write-Warning "CredentialManager read failed ($($_.Exception.Message)); falling back to .env."
+        }
     }
-    # cmdkey doesn't return the secret; use CredentialManager module if present.
-    if (-not (Get-Module -ListAvailable -Name CredentialManager)) {
-        Write-Warning "CredentialManager module not installed. Install with: Install-Module CredentialManager -Scope CurrentUser"
-        throw "Cannot read secret from '$Target' without the CredentialManager module."
+    $envFile = Join-Path $RepoRoot '.env'
+    if (Test-Path $envFile) {
+        $match = Select-String -Path $envFile -Pattern '^BRAVE_API_KEY=(.+)$' -AllMatches |
+            Select-Object -First 1
+        if ($match) { return $match.Matches[0].Groups[1].Value.Trim() }
     }
-    Import-Module CredentialManager -ErrorAction Stop
-    $cred = Get-StoredCredential -Target $Target -ErrorAction Stop
-    if (-not $cred) { throw "Credential '$Target' returned empty." }
-    return $cred.GetNetworkCredential().Password
+    throw "No Brave API key found — set Credential Manager '$Target' or BRAVE_API_KEY in .env."
 }
 
 try {
@@ -75,7 +82,7 @@ $CliArgs = @('run', 'python', '-m', 'mindgarden_nightshift')
 if ($DryRun) { $CliArgs += '--dry-run' }
 if ($PSBoundParameters.ContainsKey('Limit')) { $CliArgs += @('--limit', $Limit) }
 if ($FaithfulCarryover) { $CliArgs += '--faithful-carryover' }
-if ($Verbose) { $CliArgs += '--verbose' }
+if ($VerboseOutput) { $CliArgs += '--verbose' }
 
 Write-Host "[nightshift] starting at $(Get-Date -Format o)"
 Write-Host "[nightshift] logs -> $StdoutLog"

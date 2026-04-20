@@ -87,7 +87,7 @@ def test_write_note_creates_source_and_atomics(synthetic_vault: Path) -> None:
     assert 'collection:\n  - "[[IronPdf]]"' in content
     # Atomic created under Things/
     assert len(written.atomics) == 1
-    assert "Dots/Things" in str(written.atomics[0])
+    assert written.atomics[0].parts[-3:] == ("Dots", "Things", "SARIF.md")
 
 
 def test_write_note_is_idempotent(synthetic_vault: Path) -> None:

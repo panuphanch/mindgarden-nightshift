@@ -184,6 +184,8 @@ def write_tomorrow_note(
     deferred: list[DeferredEntry],
     summary: DigestSummary,
     destination_override: Path | None = None,
+    daily_subdir: str = "Calendar/Days",
+    daily_year_subdirs: bool = True,
 ) -> Path:
     """Render + write tomorrow's note atomically. Won't clobber an existing note."""
     content = build_tomorrow_note(
@@ -193,7 +195,9 @@ def write_tomorrow_note(
         deferred=deferred,
         summary=summary,
     )
-    dst = destination_override or daily_note_path(vault, tomorrow)
+    dst = destination_override or daily_note_path(
+        vault, tomorrow, subdir=daily_subdir, year_subdirs=daily_year_subdirs
+    )
     if dst.exists():
         # Never clobber a real day. Append the digest below the existing content.
         existing = dst.read_text(encoding="utf-8")

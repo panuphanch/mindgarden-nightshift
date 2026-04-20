@@ -78,8 +78,9 @@ async def _preflight_claude_cli() -> str:
 def _preflight(cfg: Config, logger: logging.Logger) -> None:
     if not cfg.vault.exists():
         raise PreflightError(f"Vault not found: {cfg.vault}")
-    if not (cfg.vault / "Calendar" / "Days").exists():
-        raise PreflightError(f"Vault missing Calendar/Days: {cfg.vault}")
+    daily_root = cfg.vault / cfg.daily_subdir
+    if not daily_root.exists():
+        raise PreflightError(f"Vault missing daily-note dir: {daily_root}")
     if not cfg.brave_api_key:
         raise PreflightError("BRAVE_API_KEY is required.")
     claude_version = asyncio.run(_preflight_claude_cli())
@@ -120,12 +121,23 @@ def _resolve_targets(cfg: Config, args: argparse.Namespace, state: State, logger
             lookback=lookback,
         )
 
-    prev_dates = previous_daily_dates(cfg.vault, reference=tomorrow, count=lookback)
+    prev_dates = previous_daily_dates(
+        cfg.vault,
+        reference=tomorrow,
+        count=lookback,
+        subdir=cfg.daily_subdir,
+        year_subdirs=cfg.daily_year_subdirs,
+    )
     if not prev_dates:
         raise PreflightError(
             f"No daily notes found in the last 30 days before {tomorrow.isoformat()}."
         )
-    prev_paths = [daily_note_path(cfg.vault, d) for d in prev_dates]
+    prev_paths = [
+        daily_note_path(
+            cfg.vault, d, subdir=cfg.daily_subdir, year_subdirs=cfg.daily_year_subdirs
+        )
+        for d in prev_dates
+    ]
     return tomorrow, prev_paths
 
 
@@ -160,7 +172,7 @@ async def _run(cfg: Config, args: argparse.Namespace, logger: logging.Logger) ->
         output_vault = scratch
         # Seed the scratch vault skeleton
         for sub in (
-            "Calendar/Days",
+            cfg.daily_subdir,
             "Atlas/Sources/Notes",
             "Atlas/Dots/Things",
             "Atlas/Dots/Statements",
@@ -285,7 +297,12 @@ async def _run(cfg: Config, args: argparse.Namespace, logger: logging.Logger) ->
     )
     dest = None
     if args.dry_run:
-        dest = output_vault / "Calendar" / "Days" / f"{tomorrow.year:04d}" / f"{tomorrow.isoformat()}.md"
+        dest = daily_note_path(
+            output_vault,
+            tomorrow,
+            subdir=cfg.daily_subdir,
+            year_subdirs=cfg.daily_year_subdirs,
+        )
         dest.parent.mkdir(parents=True, exist_ok=True)
     try:
         tomorrow_path = write_tomorrow_note(
@@ -296,6 +313,8 @@ async def _run(cfg: Config, args: argparse.Namespace, logger: logging.Logger) ->
             deferred=deferred,
             summary=summary,
             destination_override=dest,
+            daily_subdir=cfg.daily_subdir,
+            daily_year_subdirs=cfg.daily_year_subdirs,
         )
         log_event(logger, "tomorrow.written", path=str(tomorrow_path))
     except Exception as e:  # noqa: BLE001

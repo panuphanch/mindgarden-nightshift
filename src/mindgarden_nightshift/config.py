@@ -37,6 +37,13 @@ def _default_state_dir() -> Path:
     return Path.home() / "Library" / "Application Support" / "mindgarden-nightshift"
 
 
+def _env_bool(name: str, default: bool) -> bool:
+    raw = os.environ.get(name)
+    if raw is None:
+        return default
+    return raw.strip().lower() in {"1", "true", "yes", "on"}
+
+
 @dataclass(frozen=True)
 class Config:
     vault: Path
@@ -48,6 +55,8 @@ class Config:
     max_items: int
     model_sonnet: str
     model_haiku: str
+    daily_subdir: str = "Calendar/Days"
+    daily_year_subdirs: bool = True
     active_collections: tuple[str, ...] = field(default=ACTIVE_COLLECTIONS)
     excluded_collections: tuple[str, ...] = field(default=EXCLUDED_COLLECTIONS)
 
@@ -86,4 +95,6 @@ class Config:
             max_items=int(os.environ.get("NIGHTSHIFT_MAX_ITEMS", "12")),
             model_sonnet=os.environ.get("MODEL_SONNET", MODEL_SONNET_DEFAULT),
             model_haiku=os.environ.get("MODEL_HAIKU", MODEL_HAIKU_DEFAULT),
+            daily_subdir=os.environ.get("NIGHTSHIFT_DAILY_SUBDIR", "Calendar/Days"),
+            daily_year_subdirs=_env_bool("NIGHTSHIFT_DAILY_YEAR_SUBDIRS", True),
         )

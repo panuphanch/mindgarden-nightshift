@@ -27,6 +27,31 @@ def test_daily_note_path_layout(tmp_path: Path) -> None:
     assert p == tmp_path / 'Calendar' / 'Days' / '2026' / '2026-04-18.md'
 
 
+def test_daily_note_path_flat_layout(tmp_path: Path) -> None:
+    p = daily_note_path(
+        tmp_path,
+        date(2026, 4, 18),
+        subdir='Calendar/Notes',
+        year_subdirs=False,
+    )
+    assert p == tmp_path / 'Calendar' / 'Notes' / '2026-04-18.md'
+
+
+def test_previous_daily_dates_flat_layout(tmp_path: Path) -> None:
+    flat = tmp_path / 'Calendar' / 'Notes'
+    flat.mkdir(parents=True)
+    for day in ('2026-04-15', '2026-04-17'):
+        (flat / f'{day}.md').write_text('# x', encoding='utf-8')
+    dates = previous_daily_dates(
+        tmp_path,
+        reference=date(2026, 4, 18),
+        count=3,
+        subdir='Calendar/Notes',
+        year_subdirs=False,
+    )
+    assert dates == [date(2026, 4, 17), date(2026, 4, 15)]
+
+
 def test_source_note_path(tmp_path: Path) -> None:
     p = source_note_path(tmp_path, 'AI Engineer', 'Some Topic', date(2026, 4, 18))
     assert p.name == 'Some Topic — Research 2026-04-18.md'

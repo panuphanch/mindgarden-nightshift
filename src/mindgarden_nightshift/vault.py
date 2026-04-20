@@ -38,8 +38,17 @@ def slugify(title: str, *, max_len: int = 120) -> str:
     return cleaned or "untitled"
 
 
-def daily_note_path(vault: Path, d: date) -> Path:
-    return vault / "Calendar" / "Days" / f"{d.year:04d}" / f"{d.isoformat()}.md"
+def daily_note_path(
+    vault: Path,
+    d: date,
+    *,
+    subdir: str = "Calendar/Days",
+    year_subdirs: bool = True,
+) -> Path:
+    base = vault / Path(subdir)
+    if year_subdirs:
+        base = base / f"{d.year:04d}"
+    return base / f"{d.isoformat()}.md"
 
 
 def source_note_path(vault: Path, collection: str, topic: str, d: date) -> Path:
@@ -63,7 +72,14 @@ def atomic_note_path(vault: Path, kind: str, title: str) -> Path:
     return vault / "Atlas" / "Dots" / bucket / f"{slugify(title)}.md"
 
 
-def previous_daily_dates(vault: Path, *, reference: date, count: int) -> list[date]:
+def previous_daily_dates(
+    vault: Path,
+    *,
+    reference: date,
+    count: int,
+    subdir: str = "Calendar/Days",
+    year_subdirs: bool = True,
+) -> list[date]:
     """Walk back from the day before ``reference`` and return up to ``count`` existing daily notes."""
     out: list[date] = []
     d = reference - timedelta(days=1)
@@ -71,7 +87,7 @@ def previous_daily_dates(vault: Path, *, reference: date, count: int) -> list[da
     for _ in range(30):
         if len(out) >= count:
             break
-        if daily_note_path(vault, d).exists():
+        if daily_note_path(vault, d, subdir=subdir, year_subdirs=year_subdirs).exists():
             out.append(d)
         d -= timedelta(days=1)
     return out
