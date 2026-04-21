@@ -19,7 +19,7 @@ uv run python -m mindgarden_nightshift --help             # full CLI flags
 
 Dry-run output lands in `~/Library/Application Support/mindgarden-nightshift/dryrun/<timestamp>/` on macOS (or `%LOCALAPPDATA%\mindgarden-nightshift\dryrun\` on Windows) — it builds a synthetic vault skeleton and writes there instead of touching the real vault. Structured JSONL logs are written to `<state_dir>/logs/YYYY-MM-DD.jsonl`; each LLM call records input/output tokens, turns, and budget state.
 
-Tests require no API keys — `run_structured` in `sdk.py` is the only LLM surface and is mocked in test modules (`test_synthesizer.py`, etc). Fixtures in `tests/fixtures/daily_2026-04-*.md` are real daily notes; update them only when the daily-note template itself changes.
+Tests require no API keys — `run_structured` in `sdk.py` is the only LLM surface and is mocked in test modules (`test_synthesizer.py`, etc). Fixtures in `tests/fixtures/daily_2026-04-*.md` are sanitized synthetic daily notes modeled on the real template; update them only when the daily-note template itself changes.
 
 ## Architecture
 
