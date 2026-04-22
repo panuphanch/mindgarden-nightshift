@@ -21,7 +21,7 @@ from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
 
-from .vault import item_hash
+from .vault import item_hash, normalized_item_hash
 
 # --- Section layout ---------------------------------------------------------
 
@@ -218,6 +218,7 @@ class RawDailyItem:
     source_section: str  # one of CARRYABLE_SECTIONS
     linked_note: str | None
     hash: str
+    normalized_hash: str
 
     @classmethod
     def from_bullet(cls, parsed: ParsedDaily, section: str, bullet: TodoBullet) -> "RawDailyItem":
@@ -229,6 +230,7 @@ class RawDailyItem:
             source_section=section,
             linked_note=bullet.linked_note,
             hash=item_hash("todo-research", bullet.title, parsed.date.isoformat()),
+            normalized_hash=normalized_item_hash("todo-research", bullet.title),
         )
 
 

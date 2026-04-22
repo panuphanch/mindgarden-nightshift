@@ -58,6 +58,21 @@ def test_linked_note_extraction(synthetic_vault: Path) -> None:
     assert "Self-Healing CI Pipeline" in hit.linked_note
 
 
+def test_normalized_hash_is_source_date_independent(synthetic_vault: Path) -> None:
+    """Same bullet title in different daily notes must yield the same
+    normalized_hash — this is what keeps carry-over from re-researching."""
+    note_a = synthetic_vault / "Calendar" / "Days" / "2026" / "2026-04-17.md"
+    note_b = synthetic_vault / "Calendar" / "Days" / "2026" / "2026-04-16.md"
+    items_a = {i.title: i for i in candidates_from(parse_daily_note(note_a))}
+    items_b = {i.title: i for i in candidates_from(parse_daily_note(note_b))}
+    shared_titles = set(items_a) & set(items_b)
+    assert shared_titles, "fixtures must share at least one carried-over bullet"
+    for t in shared_titles:
+        a, b = items_a[t], items_b[t]
+        assert a.normalized_hash == b.normalized_hash
+        assert a.hash != b.hash  # raw hash still date-dependent by design
+
+
 def test_sub_bullets_preserved_in_excerpt(synthetic_vault: Path) -> None:
     note = synthetic_vault / "Calendar" / "Days" / "2026" / "2026-04-17.md"
     parsed = parse_daily_note(note)

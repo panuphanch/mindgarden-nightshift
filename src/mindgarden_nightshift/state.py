@@ -13,7 +13,7 @@ from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 
-_STATE_SCHEMA_VERSION = 1
+_STATE_SCHEMA_VERSION = 2
 
 
 @dataclass
@@ -33,7 +33,7 @@ class RunRecord:
 @dataclass
 class State:
     schema_version: int = _STATE_SCHEMA_VERSION
-    completed_hashes: set[str] = field(default_factory=set)
+    completed_normalized_hashes: set[str] = field(default_factory=set)
     last_run_iso: str | None = None
     last_outcome: str | None = None
     history: list[RunRecord] = field(default_factory=list)
@@ -62,8 +62,10 @@ class State:
         # Keep history bounded.
         self.history = self.history[-30:]
 
-    def mark_completed(self, item_hash: str) -> None:
-        self.completed_hashes.add(item_hash)
+    def mark_completed(self, normalized_hash: str) -> None:
+        """Record a completed research item by its normalized (date-free) hash
+        so carry-overs across days don't trigger re-research."""
+        self.completed_normalized_hashes.add(normalized_hash)
 
 
 def load_state(path: Path) -> State:
@@ -77,7 +79,7 @@ def load_state(path: Path) -> State:
         return State()
     return State(
         schema_version=raw["schema_version"],
-        completed_hashes=set(raw.get("completed_hashes", [])),
+        completed_normalized_hashes=set(raw.get("completed_normalized_hashes", [])),
         last_run_iso=raw.get("last_run_iso"),
         last_outcome=raw.get("last_outcome"),
         history=[RunRecord(**r) for r in raw.get("history", [])],
@@ -88,7 +90,7 @@ def save_state(state: State, path: Path) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     payload = {
         "schema_version": state.schema_version,
-        "completed_hashes": sorted(state.completed_hashes),
+        "completed_normalized_hashes": sorted(state.completed_normalized_hashes),
         "last_run_iso": state.last_run_iso,
         "last_outcome": state.last_outcome,
         "history": [asdict(r) for r in state.history],

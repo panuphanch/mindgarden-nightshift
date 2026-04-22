@@ -10,7 +10,6 @@ from .config import ACTIVE_COLLECTIONS
 from .daily_reader import ParsedDaily, RawDailyItem, candidates_from
 from .errors import SchemaValidationError
 from .sdk import run_structured
-from .vault import item_hash
 
 SYSTEM_PROMPT_TEMPLATE = """You are a research-scout agent for an Obsidian/Mindgarden vault.
 
@@ -55,9 +54,15 @@ class ExtractedItem:
     priority: int
     hash: str
     original_excerpt: str
+    normalized_hash: str = ""
 
     @classmethod
-    def from_dict(cls, raw: dict[str, Any], excerpts: dict[str, str]) -> "ExtractedItem":
+    def from_dict(
+        cls,
+        raw: dict[str, Any],
+        excerpts: dict[str, str],
+        norm_by_hash: dict[str, str] | None = None,
+    ) -> "ExtractedItem":
         required = (
             "kind",
             "title",
@@ -76,6 +81,12 @@ class ExtractedItem:
             raise SchemaValidationError(
                 f"Extractor suggested disallowed collection {collection!r}; must be one of {ACTIVE_COLLECTIONS}"
             )
+        nb = norm_by_hash or {}
+        # Fallback: if the LLM echoed a hash we don't recognize, derive a
+        # normalized hash from (kind, title) directly so idempotency still works.
+        from .vault import normalized_item_hash as _nh
+
+        normalized = nb.get(raw["hash"]) or _nh(raw["kind"], raw["title"])
         return cls(
             kind=raw["kind"],
             title=raw["title"],
@@ -86,6 +97,7 @@ class ExtractedItem:
             priority=int(raw["priority"]),
             hash=raw["hash"],
             original_excerpt=excerpts.get(raw["hash"], ""),
+            normalized_hash=normalized,
         )
 
 
@@ -104,10 +116,12 @@ def _format_candidates(candidates: list[RawDailyItem]) -> str:
     return "\n".join(lines)
 
 
-def build_candidate_pool(dailies: list[ParsedDaily]) -> tuple[list[RawDailyItem], dict[str, str]]:
+def build_candidate_pool(
+    dailies: list[ParsedDaily],
+) -> tuple[list[RawDailyItem], dict[str, str], dict[str, str]]:
     """Dedup candidates across multiple days, keeping the earliest source_date.
 
-    Returns ``(items, excerpts_by_hash)``.
+    Returns ``(items, excerpts_by_hash, norm_by_hash)``.
     """
     seen: dict[str, RawDailyItem] = {}
     # Iterate newest → oldest so we keep the latest excerpt context but also
@@ -115,16 +129,17 @@ def build_candidate_pool(dailies: list[ParsedDaily]) -> tuple[list[RawDailyItem]
     for parsed in sorted(dailies, key=lambda p: p.date, reverse=True):
         for item in candidates_from(parsed):
             seen.setdefault(item.hash, item)
-    # Also hash by normalized title in case the same bullet was re-hashed across dates.
+    # Also dedup by normalized hash so the same bullet carried across days
+    # isn't sent to the extractor twice.
     dedup: dict[str, RawDailyItem] = {}
     for item in seen.values():
-        norm = item_hash(item.kind, item.title, "normalized")
-        dedup.setdefault(norm, item)
+        dedup.setdefault(item.normalized_hash, item)
     ordered = sorted(
         dedup.values(), key=lambda i: (i.source_section, i.source_date), reverse=False
     )
     excerpts = {i.hash: i.excerpt for i in ordered}
-    return ordered, excerpts
+    norm_by_hash = {i.hash: i.normalized_hash for i in ordered}
+    return ordered, excerpts, norm_by_hash
 
 
 async def extract_items(
@@ -136,7 +151,7 @@ async def extract_items(
 
     Returns ``(selected, full_candidate_pool)``.
     """
-    candidates, excerpts = build_candidate_pool(dailies)
+    candidates, excerpts, norm_by_hash = build_candidate_pool(dailies)
     if not candidates:
         return [], []
 
@@ -168,5 +183,5 @@ async def extract_items(
     for raw in parsed:
         if not isinstance(raw, dict):
             raise SchemaValidationError(f"Extractor array items must be objects, got {type(raw).__name__}")
-        out.append(ExtractedItem.from_dict(raw, excerpts))
+        out.append(ExtractedItem.from_dict(raw, excerpts, norm_by_hash))
     return out, candidates

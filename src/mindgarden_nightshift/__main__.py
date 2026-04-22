@@ -45,7 +45,17 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--limit", type=int, default=None, help="Max items to process (overrides NIGHTSHIFT_MAX_ITEMS).")
     p.add_argument("--faithful-carryover", action="store_true", help="Mirror the daily-note skill's mutation of today's note.")
     p.add_argument("--lookback-days", type=int, default=3, help="How many prior daily notes to read (default 3).")
-    p.add_argument("--tomorrow", type=str, default=None, help="Override target date (ISO). Default: today + 1.")
+    p.add_argument(
+        "--target",
+        type=str,
+        default=None,
+        help="Override target-note date (ISO). Default: today (run fires at 02:00 = already 'today').",
+    )
+    p.add_argument(
+        "--no-auto-carryover",
+        action="store_true",
+        help="Don't shell out to `claude -p \"carry-over note\"` if today's note is missing.",
+    )
     p.add_argument("--verbose", "-v", action="store_true")
     return p.parse_args(argv)
 
@@ -97,18 +107,12 @@ def _preflight(cfg: Config, logger: logging.Logger) -> None:
 
 
 def _resolve_targets(cfg: Config, args: argparse.Namespace, state: State, logger: logging.Logger):
-    tomorrow = (
-        datetime.fromisoformat(args.tomorrow).date()
-        if args.tomorrow
-        else today_local().replace()
+    target = (
+        datetime.fromisoformat(args.target).date()
+        if args.target
+        else today_local()
     )
-    # "tomorrow" is the note we're preparing — by default the day AFTER today.
-    from datetime import timedelta
 
-    if args.tomorrow is None:
-        tomorrow = today_local() + timedelta(days=1)
-
-    # Weekend safety net: widen lookback if last run was >72h ago.
     lookback = args.lookback_days
     hours_since = state.hours_since_last_run()
     if hours_since is not None and hours_since > 72:
@@ -123,14 +127,14 @@ def _resolve_targets(cfg: Config, args: argparse.Namespace, state: State, logger
 
     prev_dates = previous_daily_dates(
         cfg.vault,
-        reference=tomorrow,
+        reference=target,
         count=lookback,
         subdir=cfg.daily_subdir,
         year_subdirs=cfg.daily_year_subdirs,
     )
     if not prev_dates:
         raise PreflightError(
-            f"No daily notes found in the last 30 days before {tomorrow.isoformat()}."
+            f"No daily notes found in the last 30 days before {target.isoformat()}."
         )
     prev_paths = [
         daily_note_path(
@@ -138,22 +142,92 @@ def _resolve_targets(cfg: Config, args: argparse.Namespace, state: State, logger
         )
         for d in prev_dates
     ]
-    return tomorrow, prev_paths
+    return target, prev_paths
+
+
+async def _ensure_target_note(
+    cfg: Config,
+    target,
+    logger: logging.Logger,
+    *,
+    timeout_seconds: int = 300,
+) -> None:
+    """If the target daily note is missing, invoke ``claude -p "carry-over note"``
+    so the ``/daily-note`` skill creates it. Raises :class:`PreflightError` if the
+    note is still missing after the subprocess returns."""
+    from .sdk import CLAUDE_BIN
+
+    target_path = daily_note_path(
+        cfg.vault,
+        target,
+        subdir=cfg.daily_subdir,
+        year_subdirs=cfg.daily_year_subdirs,
+    )
+    if target_path.exists():
+        return
+    log_event(
+        logger,
+        "carryover.invoking",
+        target=target.isoformat(),
+        target_path=str(target_path),
+    )
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            CLAUDE_BIN,
+            "-p",
+            "carry-over note",
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout_seconds)
+    except asyncio.TimeoutError as e:
+        raise PreflightError(
+            f"Auto carry-over timed out after {timeout_seconds}s; target note still missing."
+        ) from e
+    except FileNotFoundError as e:
+        raise PreflightError(
+            f"Claude CLI not found at {CLAUDE_BIN!r} for carry-over invocation."
+        ) from e
+    log_event(
+        logger,
+        "carryover.done",
+        exit_code=proc.returncode,
+        stdout_tail=stdout.decode("utf-8", "replace")[-400:],
+        stderr_tail=stderr.decode("utf-8", "replace")[-400:],
+    )
+    if not target_path.exists():
+        raise PreflightError(
+            f"Auto carry-over ran (exit {proc.returncode}) but target note still missing: {target_path}"
+        )
 
 
 async def _run(cfg: Config, args: argparse.Namespace, logger: logging.Logger) -> int:
     state = load_state(cfg.state_file)
-    tomorrow, prev_paths = _resolve_targets(cfg, args, state, logger)
+    target, prev_paths = _resolve_targets(cfg, args, state, logger)
     log_event(
         logger,
         "run.start",
-        tomorrow=tomorrow.isoformat(),
+        target=target.isoformat(),
         prev_notes=[str(p) for p in prev_paths],
         dry_run=args.dry_run,
     )
     run_rec = state.start_run(run_date=datetime.now().strftime("%Y-%m-%d"))
 
-    today_path = prev_paths[0]  # newest
+    # Auto carry-over: in the real vault (not dry-run), make sure today's
+    # daily note exists before we mine from it. Skip in dry-run (scratch vault)
+    # and when the user opts out.
+    if not args.dry_run and not args.no_auto_carryover:
+        try:
+            await _ensure_target_note(cfg, target, logger)
+        except PreflightError as e:
+            log_event(logger, "carryover.failed", error=str(e))
+            raise
+
+    # "today" here = most recent existing daily note (yesterday's, since we
+    # append the digest to `target` which is today itself). Used as the
+    # carry-over source for `write_tomorrow_note`'s template rendering when
+    # the target note doesn't already exist.
+    today_path = prev_paths[0]
     today_parsed = parse_daily_note(today_path)
     dailies = [parse_daily_note(p) for p in prev_paths]
 
@@ -205,8 +279,12 @@ async def _run(cfg: Config, args: argparse.Namespace, logger: logging.Logger) ->
 
     # Cap by limit/max_items, skip already-completed hashes.
     hard_limit = args.limit if args.limit is not None else cfg.max_items
-    items_to_run = [i for i in items if i.hash not in state.completed_hashes][:hard_limit]
-    skipped_done = [i for i in items if i.hash in state.completed_hashes]
+    items_to_run = [
+        i for i in items if i.normalized_hash not in state.completed_normalized_hashes
+    ][:hard_limit]
+    skipped_done = [
+        i for i in items if i.normalized_hash in state.completed_normalized_hashes
+    ]
     if skipped_done:
         log_event(logger, "items.skipped_completed", count=len(skipped_done))
 
@@ -264,7 +342,7 @@ async def _run(cfg: Config, args: argparse.Namespace, logger: logging.Logger) ->
                     )
                 )
                 if not args.dry_run:
-                    state.mark_completed(item.hash)
+                    state.mark_completed(item.normalized_hash)
                 log_event(logger, "item.ok", title=item.title, note=str(written.source))
             except BudgetExhausted:
                 deferred.append(DeferredEntry(title=item.title, source_date=item.source_date))
@@ -283,7 +361,7 @@ async def _run(cfg: Config, args: argparse.Namespace, logger: logging.Logger) ->
 
     # Remaining un-run items beyond hard_limit: mark deferred for visibility
     for leftover in items[hard_limit:]:
-        if leftover.hash not in state.completed_hashes:
+        if leftover.normalized_hash not in state.completed_normalized_hashes:
             deferred.append(DeferredEntry(title=leftover.title, source_date=leftover.source_date))
 
     # Phase 4 — build tomorrow's note
@@ -299,16 +377,16 @@ async def _run(cfg: Config, args: argparse.Namespace, logger: logging.Logger) ->
     if args.dry_run:
         dest = daily_note_path(
             output_vault,
-            tomorrow,
+            target,
             subdir=cfg.daily_subdir,
             year_subdirs=cfg.daily_year_subdirs,
         )
         dest.parent.mkdir(parents=True, exist_ok=True)
     try:
-        tomorrow_path = write_tomorrow_note(
+        target_path = write_tomorrow_note(
             vault=output_vault,
             today=today_parsed,
-            tomorrow=tomorrow,
+            tomorrow=target,
             digest=digest,
             deferred=deferred,
             summary=summary,
@@ -316,9 +394,9 @@ async def _run(cfg: Config, args: argparse.Namespace, logger: logging.Logger) ->
             daily_subdir=cfg.daily_subdir,
             daily_year_subdirs=cfg.daily_year_subdirs,
         )
-        log_event(logger, "tomorrow.written", path=str(tomorrow_path))
+        log_event(logger, "target.written", path=str(target_path))
     except Exception as e:  # noqa: BLE001
-        log_event(logger, "tomorrow.failed", error=str(e))
+        log_event(logger, "target.failed", error=str(e))
         state.finalize_run(run_rec, outcome="partial")
         save_state(state, cfg.state_file)
         return EXIT_PARTIAL

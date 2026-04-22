@@ -111,5 +111,13 @@ def item_hash(kind: str, title: str, source_date: str) -> str:
     ).hexdigest()
 
 
+def normalized_item_hash(kind: str, title: str) -> str:
+    """Date-independent identity for a bullet. Stable across carry-overs so
+    ``state.completed_normalized_hashes`` dedupes research work once-forever."""
+    return hashlib.sha256(
+        f"{kind}|{title.strip().lower()}".encode("utf-8")
+    ).hexdigest()
+
+
 def today_local() -> date:
     return datetime.now().date()
