@@ -67,16 +67,22 @@ def _ensure_collection_ok(collection: str) -> None:
         )
 
 
-def _fmt_wikilink_list(items: list[str]) -> str:
+def _fmt_wikilink_block(key: str, items: list[str]) -> str:
+    """Render a block-style wikilink list, or empty string if list empty.
+
+    Obsidian Properties breaks on inline empty arrays (``related:[]``) — the
+    property is treated as malformed. Omit the key entirely when empty.
+    """
     if not items:
-        return "[]"
-    lines = [""]  # empty to start the block-style list
+        return ""
+    lines = [f"{key}:"]
     for it in items:
         if it.startswith("[[") and it.endswith("]]"):
             value = it
         else:
             value = f'"[[{it}]]"'
         lines.append(f"  - {value}")
+    lines.append("")
     return "\n".join(lines)
 
 
@@ -90,16 +96,14 @@ def render_frontmatter(
 ) -> str:
     _ensure_collection_ok(collection)
     rank = max(1, min(6, int(rank)))
-    return (
-        "---\n"
-        f"up:{_fmt_wikilink_list(up)}\n"
-        "collection:\n"
-        f'  - "[[{collection}]]"\n'
-        f"related:{_fmt_wikilink_list(related)}\n"
-        f'created: "{created.isoformat()}"\n'
-        f"rank: {rank}\n"
-        "---\n"
-    )
+    parts = ["---\n"]
+    parts.append(_fmt_wikilink_block("up", up))
+    parts.append(f'collection:\n  - "[[{collection}]]"\n')
+    parts.append(_fmt_wikilink_block("related", related))
+    parts.append(f'created: "{created.isoformat()}"\n')
+    parts.append(f"rank: {rank}\n")
+    parts.append("---\n")
+    return "".join(parts)
 
 
 def render_source_note(note: SynthesizedNote, *, created: date) -> str:

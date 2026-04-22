@@ -33,6 +33,45 @@ def test_frontmatter_has_required_fields() -> None:
     assert fm.rstrip().endswith("---")
 
 
+def test_frontmatter_omits_empty_up() -> None:
+    fm = render_frontmatter(
+        up=[],
+        collection="AI Engineer",
+        related=["Existing Note"],
+        created=date(2026, 4, 18),
+        rank=3,
+    )
+    assert "up:" not in fm
+    assert "[]" not in fm
+    assert 'collection:\n  - "[[AI Engineer]]"' in fm
+
+
+def test_frontmatter_omits_empty_related() -> None:
+    fm = render_frontmatter(
+        up=["Prompt Engineering"],
+        collection="AI Engineer",
+        related=[],
+        created=date(2026, 4, 18),
+        rank=3,
+    )
+    assert "related:" not in fm
+    assert "[]" not in fm
+    assert 'up:\n  - "[[Prompt Engineering]]"' in fm
+
+
+def test_frontmatter_omits_both_when_empty() -> None:
+    fm = render_frontmatter(
+        up=[],
+        collection="AI Engineer",
+        related=[],
+        created=date(2026, 4, 18),
+        rank=3,
+    )
+    assert "up:" not in fm
+    assert "related:" not in fm
+    assert "[]" not in fm
+
+
 def test_frontmatter_rejects_side_projects() -> None:
     with pytest.raises(SideProjectsLeak):
         render_frontmatter(
