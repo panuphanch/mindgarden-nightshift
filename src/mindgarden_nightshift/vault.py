@@ -51,9 +51,33 @@ def daily_note_path(
     return base / f"{d.isoformat()}.md"
 
 
-def source_note_path(vault: Path, collection: str, topic: str, d: date) -> Path:
-    filename = f"{slugify(topic)} — Research {d.isoformat()}.md"
+def source_note_path(
+    vault: Path, collection: str, topic: str, d: date, *, kind: str = "Research"
+) -> Path:
+    """Path for a source note.
+
+    ``kind`` is ``"Research"`` for fresh items, ``"Followup"`` for continuation
+    notes. Affects the filename suffix only; the directory still groups by
+    collection.
+    """
+    filename = f"{slugify(topic)} — {kind} {d.isoformat()}.md"
     return vault / "Atlas" / "Sources" / "Notes" / collection / filename
+
+
+def find_source_note(vault: Path, link_target: str) -> Path | None:
+    """Resolve a ``[[Note Name]]`` wikilink target to a source-note path.
+
+    Searches ``Atlas/Sources/Notes/**/*.md`` for a file whose stem matches the
+    link target (case-insensitive). Returns None if not found.
+    """
+    root = vault / "Atlas" / "Sources" / "Notes"
+    if not root.exists():
+        return None
+    target_norm = link_target.strip().lower()
+    for p in root.rglob("*.md"):
+        if p.stem.lower() == target_norm:
+            return p
+    return None
 
 
 _DOT_DIRS = {

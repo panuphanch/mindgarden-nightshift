@@ -159,3 +159,66 @@ def test_write_tomorrow_note_is_idempotent_replaces_existing_digest(
     assert second_text.count("## Research Digest") == 1
     # The first entry is gone.
     assert "First — Research" not in second_text
+
+
+def test_digest_groups_by_topic_when_provided() -> None:
+    md = render_research_digest(
+        tomorrow=date(2026, 4, 18),
+        digest=[
+            DigestEntry(
+                title="Self-Healing CI",
+                note_link="Self-Healing CI — Research 2026-04-18",
+                collection="AI Engineer",
+                source_date="2026-04-17",
+                source_section="Research Queue",
+                topic="CI & Pipelines",
+            ),
+            DigestEntry(
+                title="GH Actions Runner",
+                note_link="GH Actions Runner — Research 2026-04-18",
+                collection="AI Engineer",
+                source_date="2026-04-17",
+                source_section="Research Queue",
+                topic="CI & Pipelines",
+            ),
+            DigestEntry(
+                title="Agent Skill Split",
+                note_link="Agent Skill Split — Research 2026-04-18",
+                collection="AI Engineer",
+                source_date="2026-04-17",
+                source_section="Research Queue",
+                topic="Agent Skills",
+            ),
+        ],
+        deferred=[],
+        summary=_summary(),
+    )
+    # Grouping by topic, not collection.
+    assert "### CI & Pipelines" in md
+    assert "### Agent Skills" in md
+    assert "### AI Engineer" not in md
+    # Topics are sorted alphabetically — Agent Skills < CI & Pipelines.
+    agent_idx = md.index("### Agent Skills")
+    ci_idx = md.index("### CI & Pipelines")
+    assert agent_idx < ci_idx
+
+
+def test_digest_followup_label() -> None:
+    md = render_research_digest(
+        tomorrow=date(2026, 4, 18),
+        digest=[
+            DigestEntry(
+                title="CI Scan Tab",
+                note_link="CI Scan Tab — Followup 2026-04-18",
+                collection="AI Engineer",
+                source_date="2026-04-17",
+                source_section="Research Digest",
+                topic="CI & Pipelines",
+                is_followup=True,
+            ),
+        ],
+        deferred=[],
+        summary=_summary(),
+    )
+    assert "**Followup: CI Scan Tab**" in md
+    assert "[[CI Scan Tab — Followup 2026-04-18]]" in md

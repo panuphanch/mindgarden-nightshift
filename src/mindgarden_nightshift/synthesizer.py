@@ -140,8 +140,24 @@ def _parse_atomic(raw: Any) -> AtomicNote | None:
     )
 
 
+_FOLLOWUP_SUFFIX = """
+
+FOLLOWUP MODE (item.kind == "followup"):
+- A prior research note on this topic already exists. Do NOT restate it from
+  scratch — write a continuation that builds on the user's new notes ("user
+  deltas") while citing fresh evidence.
+- You MUST include the prior note as an up: entry. The prompt will supply the
+  exact link target to use — copy it into up verbatim.
+- Body should emphasize what is NEW or RECONSIDERED since the prior note;
+  reference prior findings briefly in ## What It Is, then spend most of the
+  body on ## Key Findings / ## Why It Matters for the user's deltas.
+- Keep atomic_notes empty unless a delta surfaces a genuinely new concept.
+"""
+
+
 def _build_prompt(item: ExtractedItem, evidence: RetrievalOutput) -> str:
     lines = [
+        f"KIND: {item.kind}",
         f"RESEARCH BRIEF: {item.research_query}",
         f"TITLE HINT: {item.title}",
         f"SUGGESTED COLLECTION: {item.suggested_collection}",
@@ -161,6 +177,17 @@ def _build_prompt(item: ExtractedItem, evidence: RetrievalOutput) -> str:
     for v in evidence.vault_related:
         lines.append(f"- {v}")
     lines.append("")
+    if item.kind == "followup" and item.parent_source_note:
+        lines.append(f"PARENT SOURCE NOTE (MUST include as up): {item.parent_source_note}")
+        lines.append("")
+        if item.prior_excerpt:
+            lines.append("PRIOR NOTE EXCERPT:")
+            lines.append(item.prior_excerpt)
+            lines.append("")
+        if item.user_deltas:
+            lines.append("USER DELTAS (new thoughts since last research):")
+            lines.extend(item.user_deltas)
+            lines.append("")
     lines.append("ORIGINAL DAILY-NOTE EXCERPT:")
     lines.append(item.original_excerpt)
     return "\n".join(lines)
@@ -173,6 +200,8 @@ async def synthesize(
     budget: BudgetTracker,
 ) -> SynthesizedNote:
     system = SYSTEM_PROMPT_TEMPLATE.replace("__COLLECTIONS__", _allowed_collections_str())
+    if item.kind == "followup":
+        system = system + _FOLLOWUP_SUFFIX
     parsed, usage = await run_structured(
         prompt=_build_prompt(item, evidence),
         system_prompt=system,
@@ -198,12 +227,17 @@ async def synthesize(
         a = _parse_atomic(raw)
         if a is not None:
             atomics.append(a)
+    up_list = _coerce_str_list(parsed.get("up"))
+    # Guarantee the parent note is in `up` for followups, even if the LLM dropped it.
+    if item.kind == "followup" and item.parent_source_note:
+        if item.parent_source_note not in up_list:
+            up_list.insert(0, item.parent_source_note)
     return SynthesizedNote(
         topic=topic,
         collection=collection,
         body_md=body,
         related=_coerce_str_list(parsed.get("related")),
-        up=_coerce_str_list(parsed.get("up")),
+        up=up_list,
         rank=_coerce_int(parsed.get("rank"), default=3, lo=1, hi=6),
         garden_tag=_coerce_garden(parsed.get("garden_tag")),
         atomic_notes=atomics,

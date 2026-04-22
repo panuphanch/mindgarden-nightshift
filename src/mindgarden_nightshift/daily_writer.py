@@ -33,7 +33,9 @@ class DigestEntry:
     note_link: str  # the filename stem to appear inside [[...]]
     collection: str
     source_date: str  # YYYY-MM-DD of the daily note it came from
-    source_section: str  # Top Priority / Other Tasks / Low Priority
+    source_section: str  # 'Research Queue' | 'Research Digest' (followup origin)
+    topic: str = ""  # free-form grouping label; falls back to collection if empty
+    is_followup: bool = False
 
 
 @dataclass
@@ -152,15 +154,18 @@ def render_research_digest(
         lines.append("")
         return "\n".join(lines)
 
-    by_collection: dict[str, list[DigestEntry]] = {}
+    by_topic: dict[str, list[DigestEntry]] = {}
     for e in digest:
-        by_collection.setdefault(e.collection, []).append(e)
-    for collection in sorted(by_collection):
-        lines.append(f"### {collection}")
-        for e in by_collection[collection]:
-            suffix = f" — carried from [[{e.source_date}]] \"{e.source_section}\""
+        key = (e.topic or e.collection).strip() or e.collection
+        by_topic.setdefault(key, []).append(e)
+    for topic in sorted(by_topic):
+        lines.append(f"### {topic}")
+        for e in by_topic[topic]:
+            origin = f'[[{e.source_date}]] "{e.source_section}"'
+            label = "Followup" if e.is_followup else "Research"
+            suffix = f" — carried from {origin}"
             lines.append(
-                f"- [ ] **Research: {e.title}** — see [[{e.note_link}]]{suffix}"
+                f"- [ ] **{label}: {e.title}** — see [[{e.note_link}]]{suffix}"
             )
         lines.append("")
 

@@ -19,10 +19,10 @@ from dotenv import load_dotenv
 
 from .budget import BudgetTracker
 from .config import Config
-from .daily_reader import parse_daily_note
+from .daily_reader import detect_followups, parse_daily_note
 from .daily_writer import DeferredEntry, DigestEntry, DigestSummary, write_tomorrow_note
 from .errors import BudgetExhausted, NightshiftError, PreflightError, SchemaValidationError
-from .extractor import extract_items
+from .extractor import extract_items, items_from_followups
 from .logging_setup import log_event, setup_logger, write_failure
 from .note_writer import write_note
 from .retriever import retrieve
@@ -259,9 +259,9 @@ async def _run(cfg: Config, args: argparse.Namespace, logger: logging.Logger) ->
     else:
         output_vault = cfg.vault
 
-    # Phase 2 — Extract
+    # Phase 2 — Extract fresh items (Research Queue) + build followup items
     try:
-        items, pool = await extract_items(dailies, budget=budget)
+        fresh_items, pool = await extract_items(dailies, budget=budget)
     except Exception as e:  # noqa: BLE001
         log_event(logger, "extract.failed", error=str(e), error_type=type(e).__name__)
         state.finalize_run(run_rec, outcome="failed")
@@ -269,10 +269,25 @@ async def _run(cfg: Config, args: argparse.Namespace, logger: logging.Logger) ->
         _notify_toast(cfg, "nightshift failed", f"Extract phase: {e}", level="error")
         return EXIT_UNEXPECTED
 
+    # Followups: bypass LLM; construct from detected FollowupBullets + on-disk
+    # prior source notes. Dedup by parent link across all scanned dailies.
+    seen_links: set[str] = set()
+    followup_bullets = []
+    for parsed_d in dailies:
+        for fb in detect_followups(parsed_d):
+            if fb.parent_link in seen_links:
+                continue
+            seen_links.add(fb.parent_link)
+            followup_bullets.append(fb)
+    followup_items = items_from_followups(followup_bullets, vault=cfg.vault)
+
+    items = fresh_items + followup_items
+
     log_event(
         logger,
         "extract.ok",
-        selected=len(items),
+        fresh=len(fresh_items),
+        followup=len(followup_items),
         candidate_pool=len(pool),
         **budget.snapshot(),
     )
@@ -328,7 +343,10 @@ async def _run(cfg: Config, args: argparse.Namespace, logger: logging.Logger) ->
                 phase = "synthesizer"
                 note = await synthesize(item, evidence, budget=budget)
                 phase = "writer"
-                written = write_note(output_vault, note, created=tomorrow)
+                is_followup = item.kind == "followup"
+                written = write_note(
+                    output_vault, note, created=target, is_followup=is_followup
+                )
                 written_counts["source"] += 0 if written.source in written.skipped_existing else 1
                 written_counts["atomic"] += len(written.atomics)
                 written_counts["skipped"] += len(written.skipped_existing)
@@ -339,6 +357,8 @@ async def _run(cfg: Config, args: argparse.Namespace, logger: logging.Logger) ->
                         collection=note.collection,
                         source_date=item.source_date,
                         source_section=item.source_section,
+                        topic=item.topic or note.topic,
+                        is_followup=is_followup,
                     )
                 )
                 if not args.dry_run:

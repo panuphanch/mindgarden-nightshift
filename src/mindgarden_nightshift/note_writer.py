@@ -155,13 +155,22 @@ def write_note(
     *,
     created: date,
     destination_override: Path | None = None,
+    is_followup: bool = False,
 ) -> WrittenFiles:
-    """Write the source note + its atomic notes. Idempotent on identical content."""
+    """Write the source note + its atomic notes. Idempotent on identical content.
+
+    ``is_followup=True`` writes to a ``... — Followup <date>.md`` filename
+    instead of the default ``... — Research <date>.md``.
+    """
     _ensure_collection_ok(note.collection)
 
     source_content = render_source_note(note, created=created)
     source_path = destination_override or source_note_path(
-        vault, note.collection, note.topic, created
+        vault,
+        note.collection,
+        note.topic,
+        created,
+        kind="Followup" if is_followup else "Research",
     )
     out = WrittenFiles(source=source_path)
 
@@ -184,6 +193,9 @@ def write_note(
     return out
 
 
-def slug_for_source_note(topic: str, created: date) -> str:
-    """Helper for digest rendering — returns the note-link stem."""
-    return f"{slugify(topic)} — Research {created.isoformat()}"
+def slug_for_source_note(topic: str, created: date, *, kind: str = "Research") -> str:
+    """Helper for digest rendering — returns the note-link stem.
+
+    ``kind`` is ``"Research"`` or ``"Followup"``; matches :func:`source_note_path`.
+    """
+    return f"{slugify(topic)} — {kind} {created.isoformat()}"

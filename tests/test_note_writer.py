@@ -139,3 +139,20 @@ def test_write_note_is_idempotent(synthetic_vault: Path) -> None:
     assert first.skipped_existing == []
     second = write_note(synthetic_vault, note, created=date(2026, 4, 18))
     assert second.skipped_existing == [second.source]
+
+
+def test_write_note_followup_filename(synthetic_vault: Path) -> None:
+    note = SynthesizedNote(
+        topic="CI Scan Tab",
+        collection="AI Engineer",
+        body_md="## What It Is\nContinuation.",
+        up=["CI Scan Tab for linter SARIF — Research 2026-04-16"],
+    )
+    written = write_note(
+        synthetic_vault, note, created=date(2026, 4, 18), is_followup=True
+    )
+    assert written.source.exists()
+    assert written.source.name.endswith("— Followup 2026-04-18.md")
+    assert "Research 2026-04-18" not in written.source.name
+    content = written.source.read_text(encoding="utf-8")
+    assert "[[CI Scan Tab for linter SARIF — Research 2026-04-16]]" in content
