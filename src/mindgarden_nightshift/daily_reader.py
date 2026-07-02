@@ -52,6 +52,7 @@ H3_RE = re.compile(r"^###\s+(?P<title>.+?)\s*$")
 CARRIED_FROM_RE = re.compile(r"^>\s*Carried over from\s+\[\[(?P<date>\d{4}-\d{2}-\d{2})\]\]")
 TODO_RE = re.compile(r"^(?P<indent>[ \t]*)-\s+\[(?P<mark>[ xX])\]\s+(?P<body>.*)$")
 LINK_RE = re.compile(r"\[\[(?P<target>[^\]]+)\]\]")
+TAG_RE = re.compile(r"(?:^|\s)#(?P<tag>[A-Za-z][\w-]*)")
 RESEARCH_LINK_RE = re.compile(r"\[\[(?P<target>[^\]]*Research[^\]]*)\]\]")
 HR_RE = re.compile(r"^---+\s*$")
 
@@ -78,6 +79,24 @@ class TodoBullet:
         """If the TODO body contains `see [[X]]`, return X."""
         m = re.search(r"see\s+\[\[(?P<target>[^\]]+)\]\]", self.body)
         return m.group("target") if m else None
+
+    @property
+    def tags(self) -> list[str]:
+        """Inline #hashtags in the bullet body, de-duplicated, order-preserving.
+
+        A tag is a ``#`` at the start of the body or preceded by whitespace,
+        followed by a letter and then word-chars or hyphens; the leading ``#`` is
+        stripped. A ``#`` in mid-token (e.g. ``C#``) or one followed by a digit
+        (e.g. ``#123``) is NOT a tag.
+        """
+        seen: set[str] = set()
+        out: list[str] = []
+        for m in TAG_RE.finditer(self.body):
+            t = m.group("tag")
+            if t not in seen:
+                seen.add(t)
+                out.append(t)
+        return out
 
     def as_markdown(self) -> str:
         return "\n".join(self.raw_lines)
@@ -313,6 +332,7 @@ class RawDailyItem:
     linked_note: str | None
     hash: str
     normalized_hash: str
+    tags: list[str] = field(default_factory=list)
 
     @classmethod
     def from_bullet(cls, parsed: ParsedDaily, section: str, bullet: TodoBullet) -> "RawDailyItem":
@@ -325,6 +345,7 @@ class RawDailyItem:
             linked_note=bullet.linked_note,
             hash=item_hash("todo-research", bullet.title, parsed.date.isoformat()),
             normalized_hash=normalized_item_hash("todo-research", bullet.title),
+            tags=bullet.tags,
         )
 
 
